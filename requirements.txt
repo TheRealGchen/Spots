@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+httpx
+trafilatura
+yt-dlp[default,curl-cffi]
+google-genai
+python-dotenv

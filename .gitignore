@@ -1,0 +1,10 @@
+# Secrets and personal data
+.env
+*.db
+*.db-*
+
+# Python
+.venv/
+__pycache__/
+
+.DS_Store

@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spots</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f6f8f7, #141917);
+    --panel: light-dark(#ffffff, #1d2421);
+    --ink: light-dark(#17211d, #e7eeea);
+    --soft: light-dark(#5a6862, #9aaba3);
+    --line: light-dark(#d9e0dc, #313b36);
+    --accent: light-dark(#0b6b4f, #63cfa8);
+    --on-accent: light-dark(#ffffff, #0d1a15);
+    --warn: light-dark(#8a5200, #f0b45e);
+    --bad: light-dark(#a62b2b, #ff9c94);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; overflow-wrap: anywhere; }
+  main { max-width: 680px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 24px; margin: 0 0 16px; }
+  h2 { font-size: 17px; line-height: 1.35; margin: 0; }
+  p { margin: 8px 0 0; }
+  a { color: var(--accent); }
+  form { display: flex; gap: 8px; }
+  input { flex: 1; min-width: 0; font: inherit; padding: 11px 14px; color: inherit;
+          background: var(--panel); border: 1px solid var(--soft); border-radius: 8px; }
+  button { font: inherit; cursor: pointer; }
+  form button { padding: 11px 20px; font-weight: 600; border: 0; border-radius: 8px;
+                background: var(--accent); color: var(--on-accent); }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  #message { min-height: 24px; margin: 8px 0 16px; color: var(--soft); }
+  article { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 12px; }
+  .soft { color: var(--soft); font-size: 14px; }
+  .warn { color: var(--warn); font-size: 14px; }
+  .bad { color: var(--bad); }
+  ul { list-style: none; margin: 14px 0 0; padding: 0; }
+  li { border-top: 1px solid var(--line); padding: 12px 0; }
+  li p { margin-top: 2px; }
+  .name { font-weight: 600; margin-right: 8px; }
+  footer { display: flex; gap: 16px; align-items: center; border-top: 1px solid var(--line);
+           padding-top: 10px; margin-top: 14px; font-size: 14px; }
+  ul + footer { margin-top: 0; }
+  footer button { background: none; border: 0; padding: 4px 0; color: var(--soft); text-decoration: underline; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Spots</h1>
+  <form id="form">
+    <input id="url" aria-label="Link" placeholder="Paste a video or article link" autocomplete="off" required>
+    <button>Save</button>
+  </form>
+  <p id="message" role="status"></p>
+  <div id="list"></div>
+  <p class="soft">Map data may include © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let timer, lastSeen;
+
+// Text is always set as text, never as HTML: titles and summaries come from other people's pages.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter(Boolean));
+  return node;
+}
+
+async function api(method, path, body) {
+  const headers = { Authorization: "Bearer " + (localStorage.getItem("token") || "") };
+  if (body) headers["Content-Type"] = "application/json";
+  const res = await fetch(path, { method, headers, body: body && JSON.stringify(body) });
+  if (res.status === 401) {
+    const token = prompt("Access token (APP_TOKEN in your .env file):");
+    if (!token) throw new Error("An access token is needed. Reload the page to enter it.");
+    localStorage.setItem("token", token.trim());
+    return api(method, path, body);
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "The server couldn't do that.");
+  return data;
+}
+
+function mapLink(p) {
+  const where = p.address || [p.city, p.country].filter(Boolean).join(", ");
+  const q = where.startsWith(p.name) ? where : `${p.name}, ${where}`;
+  const id = p.key.startsWith("google:") ? "&query_place_id=" + encodeURIComponent(p.key.slice(7)) : "";
+  return "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(q) + id;
+}
+
+function placeRow(p) {
+  let check = "";
+  if (p.lat === null) check = "Not found on the map";
+  else if (p.needs_check) check = `Check this match. The link called it “${p.mentioned_as}”.`;
+  return el("li", {},
+    el("a", { className: "name", href: mapLink(p), target: "_blank", rel: "noopener", textContent: p.name }),
+    el("span", { className: "soft", textContent: p.category }),
+    el("p", { className: "soft", textContent: p.address || [p.city, p.country].filter(Boolean).join(", ") }),
+    el("p", { textContent: p.why }),
+    el("p", { className: "soft", textContent: "Source: " + p.evidence }),
+    check && el("p", { className: "warn", textContent: check }));
+}
+
+function card(link) {
+  const host = new URL(link.url).hostname.replace(/^www\./, "");
+  const button = (text, act) => el("button", { type: "button", textContent: text, onclick: () => attempt(act) });
+  return el("article", {},
+    el("h2", { textContent: link.title || (link.status === "pending" ? "Reading link…" : link.url) }),
+    link.status === "pending" && el("p", { className: "soft", textContent: "Videos can take a minute or so." }),
+    link.status === "failed" && el("p", { className: "bad", textContent: link.error }),
+    link.status === "done" && el("p", { textContent: link.summary }),
+    link.note && el("p", { className: "warn", textContent: link.note }),
+    link.status === "done" && !link.places.length && el("p", { className: "soft", textContent: "No specific places named." }),
+    link.places.length > 0 && el("ul", {}, ...link.places.map(placeRow)),
+    el("footer", {},
+      el("a", { href: link.url, target: "_blank", rel: "noopener", textContent: "Open on " + host }),
+      link.status === "failed" && button("Try again", () => api("POST", "/api/links", { url: link.url })),
+      button("Delete", async () => {
+        if (confirm("Delete this link and its places?")) await api("DELETE", "/api/links/" + link.id);
+      })));
+}
+
+async function refresh() {
+  clearTimeout(timer);
+  const links = await api("GET", "/api/links");
+  const seen = JSON.stringify(links);
+  if (seen !== lastSeen) {
+    lastSeen = seen;
+    $("list").replaceChildren(...links.map(card));
+    if (!links.length) $("list").append(el("p", { className: "soft", textContent: "Nothing saved yet. Paste a link to start." }));
+  }
+  clearTimeout(timer);
+  if (links.some(l => l.status === "pending")) timer = setTimeout(() => attempt(), 2500);
+}
+
+async function attempt(action) {
+  try {
+    if (action) await action();
+    await refresh();
+  } catch (e) {
+    $("message").textContent = e instanceof TypeError ? "Can't reach the server. Is it running?" : e.message;
+  }
+}
+
+$("form").onsubmit = event => {
+  event.preventDefault();
+  $("message").textContent = "";
+  attempt(async () => {
+    const saved = await api("POST", "/api/links", { url: $("url").value });
+    $("url").value = "";
+    if (saved.already_saved) $("message").textContent = "You already saved that one.";
+  });
+};
+
+// Opening /?url=... fills in the box, handy for a phone shortcut or bookmarklet.
+$("url").value = new URLSearchParams(location.search).get("url") || "";
+attempt();
+</script>
+</body>
+</html>
